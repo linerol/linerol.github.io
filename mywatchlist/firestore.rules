@@ -82,7 +82,11 @@ service cloud.firestore {
         && request.resource.data.status == 'pending'
         && (request.resource.data.type == 'suggestion'
             || (request.resource.data.type == 'edit' && isEditor()));
-      allow update: if isAdmin();
+      // L'éditeur complète sa proposition tant qu'elle attend : seulement le contenu proposé
+      allow update: if isAdmin()
+        || (isEditor() && resource.data.by == request.auth.uid && resource.data.type == 'edit'
+            && resource.data.status == 'pending' && request.resource.data.status == 'pending'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['changes', 'before', 'updatedAt']));
       allow delete: if isAdmin()
         || (isMember() && isMine(resource.data.by) && resource.data.status == 'pending');
 
@@ -97,7 +101,8 @@ service cloud.firestore {
     // Historique : écrit par l'espace admin
     match /history/{id} {
       allow read: if isMember();
-      allow create: if isAdmin();
+      // Une séance de modifications tient sur une seule ligne, mise à jour au fil des changements
+      allow create, update, delete: if isAdmin();
     }
 
     // Demandes d'accès : n'importe quel compte vérifié peut demander

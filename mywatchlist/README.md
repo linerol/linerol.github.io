@@ -43,6 +43,8 @@ Le site est réservé à quelques invités. Chacun a un rôle et un pseudo, peut
 - **Changements en direct :** une carte modifiée par quelqu'un d'autre s'allume brièvement.
 
 ### La fiche d'un titre
+- **Enregistrement automatique :** il n'y a pas de bouton Enregistrer. Un tap s'enregistre tout de suite, un texte une seconde après la dernière lettre, et tout part sans attendre quand on quitte la fiche ou l'app. Pour Linerol, une séance de modifications sur un titre tient sur une seule ligne d'historique (« Blue Lock : ép. 3 → 8, noté 9/10 »). Pour un éditeur, ses changements forment une seule proposition par titre, complétée au fil de l'eau, que Linerol valide en une fois.
+- **Suggéré par :** un titre ajouté depuis la suggestion d'un membre affiche « Suggéré par Sam », avec son mot s'il en a laissé un.
 - **Progression :** statut, saison, épisode ou chapitre, avec des boutons + et −. La fiche indique aussi le reste à voir : « Reste 20 épisodes · ≈ 8 h ».
 - **Avis :** une note sur 10, un avis écrit, les dates de début et de fin.
 - **Genres :** on en ajoute ou retire dans un sélecteur avec recherche. L'admin peut créer un genre en le tapant. La couleur de l'affiche suit le premier genre, sauf si on la choisit soi-même.
@@ -99,7 +101,8 @@ mywatchlist/
 │   ├── config.js          Configuration Firebase, nom du propriétaire, clé TMDB
 │   ├── data.js            Familles de couleurs, catalogue de genres par défaut, statuts, types, liste de départ
 │   ├── external.js        Recherche et métadonnées (Kitsu, TMDB, AniList, TVmaze)
-│   └── firebase.js        Point d'entrée unique vers le SDK Firebase (CDN officiel)
+│   ├── firebase.js        Point d'entrée unique vers le SDK Firebase (CDN officiel)
+│   └── vendor/idiomorph.esm.js   Mise à jour du DOM sans remplacer les champs (Idiomorph 0.7.3, licence 0BSD)
 ├── img/
 │   ├── logo-tampon.png    Logo de l'en-tête et des icônes
 │   ├── logo-signe.png     Logo de l'écran de connexion
@@ -110,9 +113,10 @@ mywatchlist/
 
 ### Fonctionnement de `app.js`
 - **État :** un seul objet `S` contient tout (utilisateur, rôle, titres, demandes, interface).
-- **Rendu :** `render()` reconstruit la page à partir de l'état, en gardant le focus et la position du curseur dans les champs.
+- **Rendu :** `render()` décrit la page en HTML à partir de l'état, puis Idiomorph met à jour le DOM existant en ne touchant qu'à ce qui a changé. Le champ où l'on tape n'est jamais remplacé ni réécrit, et aucun rendu n'a lieu pendant une composition (saisie prédictive, accents) : la saisie au clavier du téléphone n'est jamais interrompue.
 - **Routage par ancre :** `#/animes`, `#/mangas`, `#/series`, `#/films`, `#/titre/<id>`, `#/ajouter`, `#/valider`, `#/membres`, `#/genres`, `#/stats`, `#/avis`, `#/aide`, `#/profil`, `#/ou-regarder`, `#/corbeille`.
 - **Événements délégués :** les éléments portent `data-act` (clic), `data-in` (saisie) ou `data-submit` (formulaire). Chacun renvoie à une fonction des objets `ACT`, `INPUT` et `SUBMIT`.
+- **Enregistrement automatique :** `scheduleSave()` programme l'écriture de la fiche ouverte, `flushSave()` l'envoie tout de suite (changement de page, app mise en arrière-plan). `applyAdmin()` écrit les changements de l'admin avec une ligne d'historique par séance (10 minutes) ; `proposeEdit()` tient une seule proposition en attente par titre et par éditeur.
 - **Écritures :** elles passent par `sent()`, qui ne bloque pas l'écran hors connexion. Le cache local applique le changement tout de suite et l'envoie au retour du réseau.
 
 ### Stockage dans le navigateur (par appareil)
@@ -156,9 +160,9 @@ Chaque type essaie plusieurs sources dans l'ordre, et la première qui répond g
 | `titles/{id}/seen` | `uid` du membre | `name`, `rating`, `at` : « Je l'ai vu aussi » | membres | le membre concerné |
 | `trash` | identifiant du titre | copie du titre et `deletedAt` | admin | admin |
 | `follows` | `uid` | `titles` : l'état de chaque titre suivi | le membre | le membre |
-| `requests` | automatique | `type` (`suggestion` ou `edit`), `by` (uid), `byName`, `status`, `item` ou `changes`/`before`, `note`, dates | membres | création par un membre ; décision par l'admin |
+| `requests` | automatique | `type` (`suggestion` ou `edit`), `by` (uid), `byName`, `status`, `item` ou `changes`/`before`, `note`, `titleId` (titre créé ou modifié), dates | membres | création par un membre ; l'éditeur complète sa proposition tant qu'elle attend ; décision par l'admin |
 | `requests/{id}/votes` | `uid` du votant | `at` | membres | le votant |
-| `history` | automatique | `at`, `by`, `byName`, `text` | membres | admin |
+| `history` | automatique | `at`, `by`, `byName`, `text` (une ligne par séance de modifications) | membres | admin |
 | `adminLog` | automatique | journal des membres et des accès | admin | admin |
 | `accessRequests` | email | `email`, `note`, `at` | admin, et le demandeur | le demandeur ; suppression par l'admin |
 | `settings/streaming` | `streaming` | `sites` : `{ name, url, note }` ; `adblockers` : `{ name, url, where (pc ou mobile), note, star }` | membres | admin |
@@ -172,6 +176,7 @@ Chaque type essaie plusieurs sources dans l'ordre, et la première qui répond g
 | Statut et progression | `status`, `season`, `episode`, `chapter`, `total` |
 | Avis | `rating`, `review`, `startedAt`, `finishedAt`, `fav` |
 | Source | `cover`, `source` (`kitsu`, `tmdb`, `anilist`, `tvmaze`, `manual`), `tmdbType`, `extId`, `malId`, `duration` (min par épisode), `year`, `lookup`, `metaTried` |
+| Suggestion | `suggestedBy` : `{ uid, name, note }` (pseudo et mot du membre, jamais d'email) |
 | Dates techniques | `createdAt`, `updatedAt` |
 
 **Genres des anciens titres :** à la première ouverture par l'admin, le texte libre `genre` est converti en liste `genres` (« Dark fantasy historique » → Dark fantasy + Historique). Les mots inconnus deviennent de nouveaux genres, dans la famille de couleur du titre. Les genres venus des API (souvent en anglais) sont traduits vers le catalogue par une table de correspondance (`genreNamesFor` dans `data.js`).
@@ -276,6 +281,9 @@ Ces règles sont vérifiées par un audit automatique de tous les écrans à 320
 
 - **Pas de débordement :** aucune page plus large que l'écran, aucun élément qui en sort. Les textes longs (emails, adresses, titres) passent à la ligne ou sont tronqués avec « … ».
 - **Champs à 16 px minimum,** sinon iOS zoome à la saisie. Les champs date sont rendus souples, car iOS leur impose une largeur fixe.
+- **Clavier :** chaque champ annonce la bonne touche Entrée (Rechercher, Suivant, OK) et coupe la majuscule ou la correction automatiques quand elles gênent (recherches, adresses, pseudo). Quand le clavier est ouvert, la barre d'onglets se cache et l'en-tête cesse de rester collé en haut.
+- **Survol :** les effets de survol ne s'appliquent qu'aux appareils avec souris, pour qu'une carte touchée ne reste pas soulevée sur téléphone.
+- **Haut de la liste compact sur téléphone :** titre sur une ligne, compteurs en pastilles, tirage au sort sur une ligne.
 - **Cibles tactiles d'au moins 40 à 44 px.**
 - **Groupes de boutons :** les filtres tiennent sur une ligne qui défile (`.segs-scroll`), les choix occupent toute la largeur (`.segs-fill`).
 - **Barre d'onglets du téléphone :** toujours sombre, avec cinq entrées (Animes, Mangas, Séries, Films, puis À valider ou Suggérer selon le rôle).

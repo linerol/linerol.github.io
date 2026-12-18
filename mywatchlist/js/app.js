@@ -2,6 +2,7 @@ import * as F from './firebase.js';
 import { FAMILIES, STATUSES, STATUS_ORDER, KINDS, SEED, STATUS_PIC, FILM_STATUSES, statusLabel, familyFromGenres, DEFAULT_GENRES, genreKey, genreNamesFor } from './data.js';
 import { searchTitles, upcomingEpisodes, watchProviders, hasTmdb } from './external.js';
 import { SITE_URL, OWNER } from './config.js';
+import { Idiomorph } from './vendor/idiomorph.esm.js';
 
 /* ------------------------------------------------------------------ état */
 
@@ -33,7 +34,8 @@ const S = {
   airing: [],
   login: { mode: 'login', msg: '', err: '', busy: false, email: '' },
   ui: { section: 'anime', status: 'all', fam: null, genres: [], q: '', sort: 0, sheet: null, pick: null, rolls: 0, vfilter: 'all', confirm: null, histN: 15, logN: 10, mq: '', memberOpen: null, inviteOpen: false },
-  draft: null,                 // brouillon de la fiche ouverte
+  draft: null,                 // brouillon de la fiche ouverte (enregistré tout seul)
+  save: { id: null, state: 'idle' }, // idle | pending | saving | saved | error
   add: { kind: 'anime', q: '', results: [], busy: false, err: '', chosen: null, note: '', status: 'voir', manual: false },
   manual: { title: '', genres: [], fam: 'aven', famManual: false, total: '', year: '', cover: '' },
   fix: { open: false, q: '', results: [], busy: false },
@@ -252,18 +254,24 @@ function route() {
   return { name: 'list' };
 }
 
+/*
+ * Affichage. La page est décrite en HTML (view()), puis Idiomorph met à jour le DOM existant
+ * en ne touchant qu'à ce qui a changé. Le champ où l'on tape n'est jamais remplacé et sa valeur
+ * n'est jamais réécrite : la saisie prédictive et la correction automatique du téléphone
+ * ne sont pas interrompues. Pendant une composition (prédiction iOS, accents), on attend la fin.
+ */
+let composing = false, renderWaiting = false;
 function render() {
-  const a = document.activeElement;
-  const focus = a && a.id ? { id: a.id, s: a.selectionStart, e: a.selectionEnd } : null;
-  $app.innerHTML = view();
-  if (focus) {
-    const el = document.getElementById(focus.id);
-    if (el) {
-      el.focus({ preventScroll: true });
-      try { if (focus.s !== null && focus.s !== undefined) el.setSelectionRange(focus.s, focus.e); } catch (e) { /* champ sans sélection */ }
-    }
-  }
+  if (composing) { renderWaiting = true; return; }
+  renderWaiting = false;
+  Idiomorph.morph($app, view(), {
+    morphStyle: 'innerHTML', ignoreActiveValue: true,
+    // L'indicateur « tirer pour rafraîchir » est piloté par le doigt : on ne le touche pas
+    callbacks: { beforeNodeMorphed: node => !(node.classList && node.classList.contains('ptr')) }
+  });
 }
+document.addEventListener('compositionstart', () => { composing = true; });
+document.addEventListener('compositionend', () => { composing = false; if (renderWaiting) render(); });
 
 function view() {
   if (S.phase === 'loading') return `<div class="solo solo-center"><div class="solo-in center-in"><img class="logo-load" src="img/logo-grave.png" alt="" width="120" height="120"><p class="muted">Chargement…</p></div></div>`;
@@ -273,6 +281,7 @@ function view() {
   if (S.phase === 'denied') return viewDenied();
   const r = route();
   if (r.section) S.ui.section = r.section;
+  if (r.name === 'title') { const t = S.titles.find(x => x.id === r.id); if (t) S.ui.section = t.kind; }
   let main;
   if (r.name === 'title') main = viewTitle(r.id);
   else if (r.name === 'ajouter') main = viewAdd();
@@ -299,7 +308,7 @@ function viewLogin() {
     body = `
       <form class="stack" data-submit="forgot">
         <p class="muted">Indique ton email : tu recevras un lien pour choisir un nouveau mot de passe.</p>
-        <div class="field"><label for="lemail">Email</label><input id="lemail" name="email" type="email" autocomplete="email" value="${esc(L.email)}" data-in="loginEmail" required></div>
+        <div class="field"><label for="lemail">Email</label><input id="lemail" enterkeyhint="next" autocapitalize="off" autocorrect="off" spellcheck="false" name="email" type="email" autocomplete="email" value="${esc(L.email)}" data-in="loginEmail" required></div>
         <button class="btn btn-ink btn-lg" ${L.busy ? 'disabled' : ''}>Envoyer le lien</button>
         <button type="button" class="link" data-act="loginMode" data-mode="login">Retour à la connexion</button>
       </form>`;
@@ -308,9 +317,9 @@ function viewLogin() {
     body = `
       <div class="tabs" role="tablist">${tab('login', 'Se connecter')}${tab('create', 'Première visite')}</div>
       <form class="stack" data-submit="${create ? 'signup' : 'signin'}">
-        <div class="field"><label for="lemail">Email</label><input id="lemail" name="email" type="email" autocomplete="email" value="${esc(L.email)}" data-in="loginEmail" required></div>
+        <div class="field"><label for="lemail">Email</label><input id="lemail" enterkeyhint="next" autocapitalize="off" autocorrect="off" spellcheck="false" name="email" type="email" autocomplete="email" value="${esc(L.email)}" data-in="loginEmail" required></div>
         <div class="field"><label for="lpwd">${create ? 'Choisis un mot de passe' : 'Mot de passe'}</label>
-          <input id="lpwd" name="password" type="password" minlength="${create ? 8 : 1}" autocomplete="${create ? 'new-password' : 'current-password'}" required>
+          <input id="lpwd" enterkeyhint="go" name="password" type="password" minlength="${create ? 8 : 1}" autocomplete="${create ? 'new-password' : 'current-password'}" required>
           ${create ? `<span class="hint">8 caractères minimum. Ton email doit avoir été invité par ${OWNER}.</span>` : ''}
         </div>
         <button class="btn ${create ? 'btn-accent' : 'btn-ink'} btn-lg" ${L.busy ? 'disabled' : ''}>${create ? 'Créer mon mot de passe' : 'Entrer'}</button>
@@ -362,7 +371,7 @@ function viewDenied() {
       <div class="panel"><b>Demande envoyée.</b><br><span class="muted">Reviens plus tard : la page s’ouvrira dès que ta demande sera acceptée.</span></div>
       <button class="btn btn-ghost" data-act="retryMember">Vérifier à nouveau</button>` : `
       <form class="stack" data-submit="requestAccess">
-        <div class="field"><label for="anote">Un mot pour te présenter (facultatif)</label><textarea id="anote" name="note" rows="3" maxlength="400" placeholder="Salut, c’est…"></textarea></div>
+        <div class="field"><label for="anote">Un mot pour te présenter (facultatif)</label><textarea id="anote" autocapitalize="sentences" name="note" rows="3" maxlength="400" placeholder="Salut, c’est…"></textarea></div>
         <button class="btn btn-accent btn-lg">Demander l’accès</button>
       </form>`}
     <button class="link" data-act="logout">Se déconnecter</button>
@@ -527,7 +536,7 @@ function viewList() {
     <div class="vert" aria-hidden="true">視聴リスト</div>
     <div class="hero-text">
       <span class="mono muted">LA WATCHLIST DE ${OWNER.toUpperCase()}</span>
-      <h1 class="display">Watchlist<br>de ${OWNER}</h1>
+      <h1 class="display">Watchlist <br>de ${OWNER}</h1>
       <p class="muted lead">${own('Les animes, mangas, séries et films que tu regardes, que tu as finis, et ceux qui attendent leur tour.', `Les animes, mangas, séries et films que ${OWNER} regarde, qu’il a finis, et ceux qui attendent leur tour.`)} ${plural(S.titles.length, 'titre', 'titres')} au compteur.</p>
     </div>
     ${stamps}
@@ -541,7 +550,7 @@ function viewList() {
   <div class="toolbar">
     <label class="search" for="q">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
-      <input id="q" type="search" placeholder="Chercher un titre" value="${esc(U.q)}" data-in="q" autocomplete="off">
+      <input id="q" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false" type="search" placeholder="Chercher un titre" value="${esc(U.q)}" data-in="q" autocomplete="off">
     </label>
     <button class="btn btn-ghost" data-act="sort">Tri : ${SORTS[U.sort]}</button>
     <button class="btn btn-ghost" data-act="openFilters">Genres${U.genres.length ? ' · ' + U.genres.length : ''}</button>
@@ -652,7 +661,7 @@ function noticesBanner() {
 }
 
 function favRow() {
-  const favs = S.titles.filter(t => t.fav).sort((a, b) => (b.rating || 0) - (a.rating || 0));
+  const favs = S.titles.filter(t => t.fav && t.kind === S.ui.section).sort((a, b) => (b.rating || 0) - (a.rating || 0));
   if (!favs.length) return '';
   return `
     <section class="favs" aria-label="Coups de cœur">
@@ -773,9 +782,9 @@ function pickBox() {
   const p = S.ui.pick && S.titles.find(t => t.id === S.ui.pick);
   const canStart = p && isEditor();
   return `
-    <div class="band-pick">
+    <div class="band-pick ${p ? 'has-pick' : ''}">
       <div class="row-between"><span class="mono muted small">${own('JE REGARDE QUOI CE SOIR ?', 'UNE IDÉE POUR CE SOIR ?')}</span>${S.ui.rolls > 1 ? `<span class="mono muted small">${S.ui.rolls}e tirage</span>` : ''}</div>
-      ${p ? `<a class="pick-title" href="#/titre/${encodeURIComponent(p.id)}">${esc(p.title)}</a><span class="muted small">${esc(genreText(p))} · tiré parmi ${own('tes', 'ses')} À voir</span>` : `<span class="muted small">Un titre au hasard parmi ${own('tes', `les`)} « À voir »${own('', ` de ${OWNER}`)}${S.ui.fam || S.ui.genres.length ? ', dans les genres choisis' : ''}.</span>`}
+      ${p ? `<a class="pick-title" href="#/titre/${encodeURIComponent(p.id)}">${esc(p.title)}</a><span class="muted small">${esc(genreText(p))} · tiré parmi ${own('tes', 'ses')} À voir</span>` : `<span class="muted small pick-hint">Un titre au hasard parmi ${own('tes', `les`)} « À voir »${own('', ` de ${OWNER}`)}${S.ui.fam || S.ui.genres.length ? ', dans les genres choisis' : ''}.</span>`}
       <div class="chips">
         <button class="btn btn-ink" data-act="roll">${p ? 'Relancer' : 'Tirer au sort'}</button>
         ${p ? `<button class="btn btn-ghost" data-act="clearPick">Effacer</button>` : ''}
@@ -856,6 +865,10 @@ function ensureDraft(t) {
     for (const k of EDIT_FIELDS) S.draft[k] = t[k] ?? (['season'].includes(k) ? 1 : ['episode', 'chapter'].includes(k) ? 0 : (k === 'rating' || k === 'total') ? null : '');
     S.draft.genres = genreIdsOf(t);
     S.draft.famManual = false;
+    // Un éditeur retrouve sa proposition en attente : il continue là où il en était
+    const p = !isAdmin() && myProposal(t.id);
+    if (p) for (const [k, v] of Object.entries(p.changes || {})) if (EDIT_FIELDS.includes(k)) S.draft[k] = Array.isArray(v) ? v.slice() : v;
+    S.save = { id: t.id, state: p ? 'saved' : 'idle' };
     S.fix = { open: false, q: t.lookup || t.title, results: [], busy: false };
     S.ui.confirm = null;
     if (S.fixAfter === t.id) {
@@ -884,6 +897,120 @@ function diffDraft(t) {
   return { changes, before };
 }
 
+/* ---------- enregistrement automatique ----------
+   Chaque changement de la fiche est enregistré tout seul : tout de suite pour un tap,
+   un instant après la dernière lettre pour un texte, et sans attendre quand on quitte la page.
+   - Admin : le titre change, et une seule ligne d'historique résume la séance de modifications.
+   - Éditeur : une seule proposition par titre, complétée au fil de ses changements. */
+
+const SESSION_MS = 10 * 60e3;          // au-delà, une nouvelle séance (nouvelle ligne d'historique)
+const sessions = {};                   // id du titre → { base, histId, at }
+let saveTimer = null;
+
+const fieldsOf = t => Object.fromEntries(EDIT_FIELDS.map(k => [k, k === 'genres' ? genreIdsOf(t) : (t[k] ?? null)]));
+const sameVal = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null) || ((a ?? '') === '' && (b ?? '') === '');
+
+/** Proposition en attente de l'éditeur connecté pour ce titre */
+function myProposal(titleId) {
+  return S.requests.find(r => r.type === 'edit' && r.status === 'pending' && r.titleId === titleId && (r.by === S.uid || r.by === S.email)) || null;
+}
+
+/** Programme l'enregistrement de la fiche ouverte. delay : 0 pour un tap, ~900 ms pour un texte. */
+function scheduleSave(delay = 250) {
+  if (!S.draft || !isEditor()) return;
+  S.save = { id: S.draft.id, state: 'pending' };
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(flushSave, delay);
+}
+/** Enregistre tout de suite ce qui attend (quitter la page, fermer l'app). */
+function flushSave() {
+  clearTimeout(saveTimer); saveTimer = null;
+  if (!S.draft || S.save.state !== 'pending') return;
+  persistDraft();
+}
+
+/** Lit le brouillon tout de suite (avant tout await) puis écrit. */
+function persistDraft() {
+  const t = S.titles.find(x => x.id === S.draft.id);
+  if (!t) return;
+  const { changes, before } = diffDraft(t);
+  const id = t.id;
+  S.save = { id, state: 'saving' };
+  const done = state => { if (S.save.id === id) { S.save = { id, state }; render(); } };
+  const job = isAdmin() ? applyAdmin(t, changes, before) : proposeEdit(t, changes, before, true);
+  job.then(() => {
+    done('saved');
+    if (isAdmin() && 'kind' in changes && S.draft && S.draft.id === id) {
+      // Nouveau type : on cherche tout de suite une affiche qui va avec
+      S.fix.open = true; S.fix.q = t.altTitle || t.title;
+      SUBMIT.fixSearch().then(render);
+      toast(`${t.title} est maintenant un ${KINDS[changes.kind].one.toLowerCase()}. Choisis la bonne affiche dans la fiche.`);
+    }
+  }).catch(e => { done('error'); toast(errText(e)); });
+}
+
+/**
+ * Admin : applique des changements à un titre. L'historique garde une seule ligne par séance :
+ * « Blue Lock : ép. 3 → 8, noté 9/10 » plutôt qu'une ligne par tap.
+ */
+async function applyAdmin(t, changes, before) {
+  if (!Object.keys(changes).length) return;
+  let ses = sessions[t.id];
+  if (!ses || Date.now() - ses.at > SESSION_MS) ses = sessions[t.id] = { base: fieldsOf(t), histId: F.doc(F.collection(F.db, 'history')).id, at: 0 };
+  ses.at = Date.now();
+  const after = { ...fieldsOf(t), ...changes };
+  const cum = { changes: {}, before: {} };
+  for (const k of EDIT_FIELDS) if (!sameVal(ses.base[k], after[k])) { cum.changes[k] = after[k]; cum.before[k] = ses.base[k]; }
+  const b = F.writeBatch(F.db);
+  b.update(F.doc(F.db, 'titles', t.id), { ...withGenreText(changes), ...('kind' in changes ? { total: changes.total ?? null } : {}), updatedAt: F.serverTimestamp() });
+  const hist = F.doc(F.db, 'history', ses.histId);
+  if (Object.keys(cum.changes).length) b.set(hist, { at: F.serverTimestamp(), by: S.uid, byName: myName(), text: describeChanges(t.title, cum.changes, cum.before) });
+  else b.delete(hist); // retour à l'état de départ : rien à raconter
+  await sent(b.commit());
+}
+
+/**
+ * Éditeur : une seule proposition en attente par titre.
+ * replace = true : les changements remplacent la proposition (fiche) ; false : ils s'y ajoutent (+1, tirage).
+ */
+async function proposeEdit(t, changes, before, replace) {
+  const cur = myProposal(t.id);
+  let ch = replace ? { ...changes } : { ...(cur ? cur.changes : {}), ...changes };
+  const bf = {};
+  for (const k of Object.keys(ch)) { const now = fieldsOf(t)[k]; if (sameVal(now, ch[k])) delete ch[k]; else bf[k] = now; }
+  // Une proposition déjà acceptée ou refusée est close : on en ouvre une nouvelle
+  const fresh = sessions[t.id] && sessions[t.id].reqId;
+  const closed = fresh && S.requests.some(r => r.id === fresh && r.status !== 'pending');
+  const reqId = (cur && cur.id) || (!closed && fresh) || null;
+  if (!Object.keys(ch).length) {
+    if (reqId) await sent(F.deleteDoc(F.doc(F.db, 'requests', reqId)));
+    if (sessions[t.id]) delete sessions[t.id].reqId;
+    return;
+  }
+  if (reqId) {
+    await sent(F.updateDoc(F.doc(F.db, 'requests', reqId), { changes: ch, before: bf, updatedAt: F.serverTimestamp() }));
+  } else {
+    // L'identifiant est fixé avant l'envoi : deux changements rapides ne créent pas deux propositions
+    const ref = F.doc(F.collection(F.db, 'requests'));
+    sessions[t.id] = { ...(sessions[t.id] || {}), reqId: ref.id };
+    await sent(F.setDoc(ref, { type: 'edit', by: S.uid, byName: myName(), status: 'pending', createdAt: F.serverTimestamp(), updatedAt: F.serverTimestamp(), titleId: t.id, titleName: t.title, changes: ch, before: bf }));
+  }
+}
+
+/** Ligne d'état de l'enregistrement, sous le haut de la fiche */
+function saveLine(t) {
+  if (!isEditor()) return '';
+  const st = S.save.id === t.id ? S.save.state : 'idle';
+  const admin = isAdmin();
+  const txt = {
+    idle: admin ? 'Tes changements s’enregistrent tout seuls.' : `Tes changements partent tout seuls à ${OWNER}, qui les valide.`,
+    pending: 'Enregistrement…', saving: 'Enregistrement…',
+    saved: admin ? 'Enregistré ✓' : `Proposé à ${OWNER} ✓ · il valide avant que ça change`,
+    error: 'Pas enregistré. Vérifie ta connexion, puis refais le changement.'
+  }[st];
+  return `<p class="save-line save-${st}" role="status" aria-live="polite">${esc(txt)}</p>`;
+}
+
 function viewTitle(id) {
   const t = S.titles.find(x => x.id === id);
   if (!S.titlesReady) return `<p class="muted pad">Chargement…</p>`;
@@ -908,7 +1035,7 @@ function viewTitle(id) {
       <span class="muted small">${label}</span>
       <div class="step-row">
         <button class="round" data-act="step" data-field="${field}" data-d="-1" ${ro ? 'disabled' : ''} aria-label="${label} moins un">−</button>
-        <input id="d-${field}" class="step-val" type="number" inputmode="numeric" min="${min}" value="${esc(d[field])}" data-in="draftNum" data-field="${field}" ${ro ? 'readonly' : ''} aria-label="${label}">
+        <input id="d-${field}" enterkeyhint="done" class="step-val" type="number" inputmode="numeric" min="${min}" value="${esc(d[field])}" data-in="draftNum" data-field="${field}" ${ro ? 'readonly' : ''} aria-label="${label}">
         <button class="round round-accent" data-act="step" data-field="${field}" data-d="1" ${ro ? 'disabled' : ''} aria-label="${label} plus un">+</button>
       </div>
     </div>`;
@@ -916,10 +1043,6 @@ function viewTitle(id) {
   const notes = Array.from({ length: 10 }, (_, i) => i + 1).map(v => `
     <button class="note-btn ${d.rating >= v ? 'on' : ''}" data-act="rate" data-v="${v}" ${ro ? 'disabled' : ''} aria-label="Noter ${v} sur 10">${v}</button>`).join('');
 
-  const { changes } = diffDraft(t);
-  const dirty = Object.keys(changes).length > 0;
-  const saveLabel = isAdmin() ? 'Enregistrer' : isEditor() ? 'Proposer la modification' : '';
-  const saveHint = isAdmin() ? 'Le changement s’applique tout de suite.' : isEditor() ? `${OWNER} valide avant que ça change.` : '';
 
   const mine = S.requests.filter(r => r.type === 'edit' && r.titleId === t.id && r.status === 'pending');
 
@@ -946,8 +1069,9 @@ function viewTitle(id) {
 
     <div class="fiche-body">
       ${ro ? `<p class="note">Fiche de ${OWNER}, en lecture seule. Plus bas, tu peux dire si tu l’as vu aussi, lui donner ta note, ou le suivre.</p>` : ''}
-      ${isEditor() && !isAdmin() ? `<p class="note">Tes changements ici sont des propositions : ${OWNER} les valide avant qu’ils s’appliquent.</p>` : ''}
-      ${mine.length ? `<p class="note">${plural(mine.length, 'modification proposée', 'modifications proposées')} en attente de validation.</p>` : ''}
+      ${t.suggestedBy ? `<div class="sugg-by">${pic('action-suggerer')}<div><span>Suggéré par <b>${esc(suggesterName(t.suggestedBy))}</b></span>${t.suggestedBy.note ? `<q>${esc(t.suggestedBy.note)}</q>` : ''}</div></div>` : ''}
+      ${saveLine(t)}
+      ${isAdmin() && mine.length ? `<a class="note" href="#/valider">${plural(mine.length, 'proposition attend', 'propositions attendent')} ta validation pour ce titre →</a>` : ''}
       ${isEditor() ? `
       <div class="block">
         <span class="label">TYPE</span>
@@ -969,7 +1093,7 @@ function viewTitle(id) {
           <span class="mono muted">${manga ? 'Chap. ' + cur : 'S' + (d.season || 1) + ' · ép. ' + cur}${tot ? ' / ' + tot : ''}</span>
           ${(() => { const left = remainingText({ ...t, kind, chapter: d.chapter, episode: d.episode, total: tot }); return left ? `<span class="mono">${esc(left)}</span>` : ''; })()}
         </div>
-        ${isEditor() ? `<div class="field field-inline"><label for="d-total">${manga ? 'Chapitres' : 'Épisodes'} au total</label><input id="d-total" type="number" min="0" inputmode="numeric" value="${esc(d.total ?? '')}" placeholder="${esc(totalOf(t) || '?')}" data-in="draftNum" data-field="total"></div>` : ''}
+        ${isEditor() ? `<div class="field field-inline"><label for="d-total">${manga ? 'Chapitres' : 'Épisodes'} au total</label><input id="d-total" enterkeyhint="done" type="number" min="0" inputmode="numeric" value="${esc(d.total ?? '')}" placeholder="${esc(totalOf(t) || '?')}" data-in="draftNum" data-field="total"></div>` : ''}
       </div>`}
 
       ${providersBlock(t)}
@@ -981,7 +1105,7 @@ function viewTitle(id) {
 
       <div class="block">
         <label class="label" for="d-review">${own('MON AVIS', `AVIS DE ${OWNER.toUpperCase()}`)}</label>
-        <textarea id="d-review" rows="3" maxlength="1000" placeholder="${ro ? 'Pas encore d’avis.' : 'Deux lignes pour toi-même dans six mois…'}" data-in="draft" data-field="review" ${ro ? 'readonly' : ''}>${esc(d.review)}</textarea>
+        <textarea id="d-review" autocapitalize="sentences" enterkeyhint="enter" rows="3" maxlength="1000" placeholder="${ro ? 'Pas encore d’avis.' : 'Deux lignes pour toi-même dans six mois…'}" data-in="draft" data-field="review" ${ro ? 'readonly' : ''}>${esc(d.review)}</textarea>
       </div>
 
       ${ro && !d.startedAt && !d.finishedAt ? '' : `<div class="two">
@@ -997,8 +1121,6 @@ function viewTitle(id) {
           <select id="d-fam" data-in="draft" data-field="fam">${famOptions(d.fam)}</select></div>
       </div>` : ''}
 
-      ${saveLabel ? `<button class="btn btn-ink btn-lg" data-act="saveTitle" data-id="${esc(t.id)}" ${dirty ? '' : 'disabled'}>${saveLabel}</button>` : ''}
-      <p class="muted small center">${dirty || !saveLabel ? saveHint : 'Aucun changement à enregistrer.'}</p>
 
       ${membersBlock(t)}
 
@@ -1086,7 +1208,7 @@ function fixPanel(t) {
   const F2 = S.fix;
   return `
     <form class="stack" data-submit="fixSearch">
-      <label class="search" for="fixq"><input id="fixq" type="search" value="${esc(F2.q)}" data-in="fixq" placeholder="Titre à chercher"></label>
+      <label class="search" for="fixq"><input id="fixq" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false" type="search" value="${esc(F2.q)}" data-in="fixq" placeholder="Titre à chercher"></label>
       <button class="btn btn-ink" ${F2.busy ? 'disabled' : ''}>${F2.busy ? 'Recherche…' : 'Chercher sur ' + (t.kind === 'serie' ? 'TVmaze' : 'AniList')}</button>
     </form>
     <div class="results">${F2.results.map((r, i) => resultRow(r, i, 'fixPick', false)).join('')}</div>`;
@@ -1125,7 +1247,7 @@ function viewAdd() {
         <form class="stack" data-submit="addSearch">
           <label class="search" for="addq">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
-            <input id="addq" type="search" placeholder="Chercher ${{ serie: 'une série', manga: 'un manga', film: 'un film', anime: 'un anime' }[A.kind]}" value="${esc(A.q)}" data-in="addq" autocomplete="off">
+            <input id="addq" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false" type="search" placeholder="Chercher ${{ serie: 'une série', manga: 'un manga', film: 'un film', anime: 'un anime' }[A.kind]}" value="${esc(A.q)}" data-in="addq" autocomplete="off">
           </label>
         </form>
         <span class="mono muted small">${A.busy ? 'RECHERCHE…' : A.err ? esc(A.err) : A.results.length ? 'RÉSULTATS ' + source : A.q.trim().length >= 2 && A.searched ? 'AUCUN RÉSULTAT.' : 'Tape au moins 2 lettres.'}</span>
@@ -1136,7 +1258,7 @@ function viewAdd() {
           ${admin ? `
             <div class="segs segs-fill" role="group" aria-label="Statut de départ">${(A.kind === 'film' ? ['voir', 'fini'] : ['voir', 'cours', 'fini']).map(s => `<button class="seg ${A.status === s ? 'on' : ''}" data-act="addStatus" data-status="${s}">${statusPic(s)}${statusLabel(s, A.kind)}</button>`).join('')}</div>
             <button class="btn btn-accent btn-lg" data-act="addTitle" ${dup ? 'disabled' : ''}>Ajouter « ${esc(chosen.title)} »</button>` : `
-            <div class="field"><label for="why">Pourquoi tu me le conseilles ?</label><textarea id="why" rows="3" maxlength="400" placeholder="Une phrase suffit." data-in="addNote">${esc(A.note)}</textarea></div>
+            <div class="field"><label for="why">Pourquoi tu me le conseilles ?</label><textarea id="why" autocapitalize="sentences" rows="3" maxlength="400" placeholder="Une phrase suffit." data-in="addNote">${esc(A.note)}</textarea></div>
             <button class="btn btn-accent btn-lg" data-act="suggest" ${dup ? 'disabled' : ''}>Envoyer « ${esc(chosen.title)} »</button>`}
         ` : ''}
       </div>
@@ -1187,7 +1309,7 @@ function genrePicker(ctx, ids, canEdit) {
       <div class="gchips">${chips || '<span class="muted small">Aucun genre pour l’instant.</span>'}</div>
       <label class="search search-sm" for="gq-${ctx}">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-        <input id="gq-${ctx}" type="search" placeholder="Ajouter un genre" value="${esc(S.gq[ctx] || '')}" data-in="genreQ" data-ctx="${ctx}" autocomplete="off">
+        <input id="gq-${ctx}" enterkeyhint="done" autocapitalize="off" autocorrect="off" spellcheck="false" type="search" placeholder="Ajouter un genre" value="${esc(S.gq[ctx] || '')}" data-in="genreQ" data-ctx="${ctx}" autocomplete="off">
       </label>
       <div class="gsugg">
         ${pool.map(g => `<button type="button" class="gadd" style="--c:${(FAMILIES[g.fam] || FAMILIES.aven).color}" data-act="genreAdd" data-ctx="${ctx}" data-id="${esc(g.id)}">${esc(g.name)}</button>`).join('')}
@@ -1213,20 +1335,20 @@ function manualForm() {
   return `
     <form class="panel stack" data-submit="addManual">
       <div class="row-between"><b>${admin ? 'Créer' : 'Suggérer'} ${{ anime: 'un anime', manga: 'un manga', serie: 'une série', film: 'un film' }[kind]} à la main</b><button type="button" class="link" data-act="closeManual">Fermer</button></div>
-      <div class="field"><label for="m-title">Titre</label><input id="m-title" type="text" maxlength="120" value="${esc(M.title)}" data-in="manual" data-field="title" required></div>
+      <div class="field"><label for="m-title">Titre</label><input id="m-title" enterkeyhint="next" autocapitalize="words" type="text" maxlength="120" value="${esc(M.title)}" data-in="manual" data-field="title" required></div>
       <div class="two">
         <div class="field"><span class="field-label">Genres (facultatif)</span>${genrePicker('manual', M.genres, true)}</div>
         <div class="field"><label for="m-fam">Couleur de l’affiche</label>
           <select id="m-fam" data-in="manual" data-field="fam">${famOptions(M.fam)}</select></div>
-        ${kind === 'film' ? '' : `<div class="field"><label for="m-total">${totalLabel} (facultatif)</label><input id="m-total" type="number" inputmode="numeric" min="1" value="${esc(M.total)}" data-in="manual" data-field="total"></div>`}
-        <div class="field"><label for="m-year">Année (facultatif)</label><input id="m-year" type="number" inputmode="numeric" min="1900" max="2100" value="${esc(M.year)}" data-in="manual" data-field="year"></div>
+        ${kind === 'film' ? '' : `<div class="field"><label for="m-total">${totalLabel} (facultatif)</label><input id="m-total" enterkeyhint="next" type="number" inputmode="numeric" min="1" value="${esc(M.total)}" data-in="manual" data-field="total"></div>`}
+        <div class="field"><label for="m-year">Année (facultatif)</label><input id="m-year" enterkeyhint="next" type="number" inputmode="numeric" min="1900" max="2100" value="${esc(M.year)}" data-in="manual" data-field="year"></div>
       </div>
-      <div class="field"><label for="m-cover">Adresse d’une image (facultatif)</label><input id="m-cover" type="url" placeholder="https://…" value="${esc(M.cover)}" data-in="manual" data-field="cover">
+      <div class="field"><label for="m-cover">Adresse d’une image (facultatif)</label><input id="m-cover" enterkeyhint="done" autocapitalize="off" autocorrect="off" spellcheck="false" type="url" placeholder="https://…" value="${esc(M.cover)}" data-in="manual" data-field="cover">
         <span class="hint">Sans image, l’affiche prend la couleur choisie avec le titre écrit dessus. Tu pourras la corriger plus tard depuis la fiche.</span></div>
       <div class="manual-preview">${poster({ id: 'apercu', title: M.title || 'Titre', kind, status: admin ? A.status : 'voir', fam: M.fam, cover: validUrl(M.cover) ? M.cover : null, genres: M.genres })}</div>
       ${dup ? `<p class="note">« ${esc(dup.title)} » est déjà dans la liste.</p>` : ''}
       ${admin ? `<div class="segs segs-fill" role="group" aria-label="Statut de départ">${(kind === 'film' ? ['voir', 'fini'] : ['voir', 'cours', 'fini']).map(s => `<button type="button" class="seg ${A.status === s ? 'on' : ''}" data-act="addStatus" data-status="${s}">${statusPic(s)}${statusLabel(s, kind)}</button>`).join('')}</div>`
-        : `<div class="field"><label for="m-why">Pourquoi tu me le conseilles ?</label><textarea id="m-why" rows="2" maxlength="400" data-in="addNote">${esc(A.note)}</textarea></div>`}
+        : `<div class="field"><label for="m-why">Pourquoi tu me le conseilles ?</label><textarea id="m-why" autocapitalize="sentences" rows="2" maxlength="400" data-in="addNote">${esc(A.note)}</textarea></div>`}
       <button class="btn btn-accent btn-lg" ${dup ? 'disabled' : ''}>${admin ? 'Ajouter à ma liste' : `Envoyer à ${OWNER}`}</button>
     </form>`;
 }
@@ -1366,7 +1488,7 @@ function viewMembers() {
     ${inviteOpen ? `
     <form class="panel stack" data-submit="addMember">
       <div class="row-between"><label for="nm-email"><b>Inviter quelqu’un</b></label>${all.length > 1 ? `<button type="button" class="link" data-act="toggleInvite">Fermer</button>` : ''}</div>
-      <input id="nm-email" type="email" placeholder="ami@exemple.fr" value="${esc(N.email)}" data-in="nmEmail" autocomplete="off" required>
+      <input id="nm-email" enterkeyhint="send" autocapitalize="off" autocorrect="off" spellcheck="false" type="email" placeholder="ami@exemple.fr" value="${esc(N.email)}" data-in="nmEmail" autocomplete="off" required>
       <div class="segs segs-fill" role="group" aria-label="Rôle">
         <button type="button" class="seg ${N.role === 'reader' ? 'on' : ''}" data-act="nmRole" data-role="reader" aria-pressed="${N.role === 'reader'}">Lecteur</button>
         <button type="button" class="seg ${N.role === 'editor' ? 'on' : ''}" data-act="nmRole" data-role="editor" aria-pressed="${N.role === 'editor'}">Éditeur</button>
@@ -1385,7 +1507,7 @@ function viewMembers() {
     ${all.length > 6 ? `
     <label class="search" for="mq">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
-      <input id="mq" type="search" placeholder="Chercher un pseudo ou un email" value="${esc(S.ui.mq)}" data-in="mq" autocomplete="off">
+      <input id="mq" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false" type="search" placeholder="Chercher un pseudo ou un email" value="${esc(S.ui.mq)}" data-in="mq" autocomplete="off">
     </label>` : ''}
     <ul class="members">${rows || '<li class="muted small member-empty">Personne ne correspond.</li>'}</ul>
     ${S.adminLog.length ? fold('memberlog', 'Journal des membres', `
@@ -1500,7 +1622,7 @@ function viewGenres() {
     return `
       <form class="panel stack genre-edit" data-submit="saveGenre">
         <div class="two">
-          <div class="field"><label for="eg-name">Nom</label><input id="eg-name" type="text" maxlength="30" value="${esc(N.editName)}" data-in="egName" required></div>
+          <div class="field"><label for="eg-name">Nom</label><input id="eg-name" enterkeyhint="done" autocapitalize="sentences" type="text" maxlength="30" value="${esc(N.editName)}" data-in="egName" required></div>
           <div class="field"><label for="eg-fam">Famille (couleur)</label><select id="eg-fam" data-in="egFam">${famOptions(N.editFam)}</select></div>
         </div>
         <div class="chips">
@@ -1519,7 +1641,7 @@ function viewGenres() {
     <form class="panel stack" data-submit="addGenre">
       <b>Créer un genre</b>
       <div class="two">
-        <div class="field"><label for="ng-name">Nom</label><input id="ng-name" type="text" maxlength="30" placeholder="Ex. : Cuisine" value="${esc(N.name)}" data-in="ngName" required></div>
+        <div class="field"><label for="ng-name">Nom</label><input id="ng-name" enterkeyhint="done" autocapitalize="sentences" type="text" maxlength="30" placeholder="Ex. : Cuisine" value="${esc(N.name)}" data-in="ngName" required></div>
         <div class="field"><label for="ng-fam">Famille (couleur)</label><select id="ng-fam" data-in="ngFam">${famOptions(N.fam)}</select></div>
       </div>
       <button class="btn btn-accent">Créer</button>
@@ -1633,7 +1755,7 @@ function viewProfile() {
     <form class="panel stack" data-submit="savePseudo">
       <div class="field">
         <label for="pseudo">${current ? 'Nouveau pseudo' : 'Choisis ton pseudo'}</label>
-        <input id="pseudo" name="pseudo" type="text" minlength="2" maxlength="20" value="${esc(P.pseudo)}" data-in="pseudo" autocomplete="nickname" required>
+        <input id="pseudo" enterkeyhint="done" autocapitalize="off" autocorrect="off" spellcheck="false" name="pseudo" type="text" minlength="2" maxlength="20" value="${esc(P.pseudo)}" data-in="pseudo" autocomplete="nickname" required>
         <span class="hint">2 à 20 caractères : lettres, chiffres, espaces, - et _. Deux membres ne peuvent pas avoir le même.</span>
       </div>
       ${P.err ? `<p class="alert" role="alert">${esc(P.err)}</p>` : ''}
@@ -1670,10 +1792,10 @@ function viewWhere() {
     <form class="panel stack" data-submit="addSite">
       <b>Ajouter un site</b>
       <div class="two">
-        <div class="field"><label for="site-name">Nom</label><input id="site-name" type="text" maxlength="40" value="${esc(N.name)}" data-in="siteName" required></div>
-        <div class="field"><label for="site-url">Adresse</label><input id="site-url" type="url" placeholder="https://…" value="${esc(N.url)}" data-in="siteUrl" required></div>
+        <div class="field"><label for="site-name">Nom</label><input id="site-name" enterkeyhint="next" autocapitalize="words" type="text" maxlength="40" value="${esc(N.name)}" data-in="siteName" required></div>
+        <div class="field"><label for="site-url">Adresse</label><input id="site-url" enterkeyhint="next" autocapitalize="off" autocorrect="off" spellcheck="false" type="url" placeholder="https://…" value="${esc(N.url)}" data-in="siteUrl" required></div>
       </div>
-      <div class="field"><label for="site-note">Un mot (facultatif)</label><input id="site-note" type="text" maxlength="120" placeholder="Ex. : le plus complet pour les animes en VOSTFR" value="${esc(N.note)}" data-in="siteNote"></div>
+      <div class="field"><label for="site-note">Un mot (facultatif)</label><input id="site-note" enterkeyhint="done" autocapitalize="sentences" type="text" maxlength="120" placeholder="Ex. : le plus complet pour les animes en VOSTFR" value="${esc(N.note)}" data-in="siteNote"></div>
       <button class="btn btn-ink">Ajouter</button>
     </form>` : ''}
     ${hasTmdb() ? `<p class="note">Sur chaque fiche, la rubrique « Où le regarder en France » donne aussi les plateformes officielles (Netflix, Crunchyroll, ADN…).</p>` : ''}
@@ -1704,10 +1826,10 @@ function viewWhere() {
         <button type="button" class="seg ${B.where === 'mobile' ? 'on' : ''}" data-act="blockerWhere" data-where="mobile" aria-pressed="${B.where === 'mobile'}">Téléphone</button>
       </div>
       <div class="two">
-        <div class="field"><label for="blk-name">Nom</label><input id="blk-name" type="text" maxlength="40" value="${esc(B.name)}" data-in="blkName" required></div>
-        <div class="field"><label for="blk-url">Adresse</label><input id="blk-url" type="url" placeholder="https://…" value="${esc(B.url)}" data-in="blkUrl" required></div>
+        <div class="field"><label for="blk-name">Nom</label><input id="blk-name" enterkeyhint="next" autocapitalize="words" type="text" maxlength="40" value="${esc(B.name)}" data-in="blkName" required></div>
+        <div class="field"><label for="blk-url">Adresse</label><input id="blk-url" enterkeyhint="next" autocapitalize="off" autocorrect="off" spellcheck="false" type="url" placeholder="https://…" value="${esc(B.url)}" data-in="blkUrl" required></div>
       </div>
-      <div class="field"><label for="blk-note">Un mot (facultatif)</label><input id="blk-note" type="text" maxlength="140" placeholder="Ex. : extension pour Chrome, rien à régler" value="${esc(B.note)}" data-in="blkNote"></div>
+      <div class="field"><label for="blk-note">Un mot (facultatif)</label><input id="blk-note" enterkeyhint="done" autocapitalize="sentences" type="text" maxlength="140" placeholder="Ex. : extension pour Chrome, rien à régler" value="${esc(B.note)}" data-in="blkNote"></div>
       <button class="btn btn-ink">Ajouter</button>
     </form>` : ''}
     <p class="small muted">Certaines fenêtres s’ouvrent quand même au clic sur la vidéo : ferme l’onglet ouvert et reviens sur la vidéo.</p>
@@ -1735,6 +1857,7 @@ F.onAuthStateChanged(F.auth, async user => {
   stopListeners();
   S.user = user; S.member = null; S.role = null; S.titles = []; S.titlesReady = false;
   S.requests = []; S.members = []; S.access = []; S.history = []; S.airing = []; S.airingDone = false;
+  suggBackfilled = false;
   S.adminLog = []; S.seen = {}; S.follows = null; S.welcomeOpen = false;
   S.names = {}; S.pseudoKeys = {}; S.prov = {}; S.streaming = null; S.flash = {}; S.lastUpdated = {}; S.trash = []; S.genreDoc = null; genresMigrated = false;
   S.login.err = ''; S.login.busy = false;
@@ -1806,6 +1929,7 @@ function startListeners() {
   }, onListenErr));
   S.unsub.push(F.onSnapshot(F.collection(F.db, 'requests'), snap => {
     S.requests = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    backfillSuggestions();
     render();
     refreshVotes();
   }, onListenErr));
@@ -1833,6 +1957,7 @@ function startListeners() {
     }, onListenErr));
     S.unsub.push(F.onSnapshot(F.collection(F.db, 'members'), snap => {
       S.members = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      backfillSuggestions();
       render();
     }, onListenErr));
     S.unsub.push(F.onSnapshot(F.collection(F.db, 'accessRequests'), snap => {
@@ -2001,6 +2126,38 @@ function titleFromItem(item, status) {
   };
 }
 
+/* ---------- « Suggéré par » ---------- */
+
+/** Qui a suggéré un titre, sous une forme lisible par tous les membres (jamais d'email). */
+function suggester(r) {
+  let uid = r.by;
+  if (isEmail(uid)) { const m = S.members.find(x => x.id === uid); uid = (m && m.uid) || null; }
+  const name = (uid && S.names[uid]) || (r.byName && !isEmail(r.byName) && r.byName !== 'Un membre' ? r.byName : 'Un membre');
+  return { uid, name, note: (r.note || '').trim().slice(0, 400) };
+}
+const suggesterName = sb => (sb.uid && S.names[sb.uid]) || sb.name || 'Un membre';
+
+/**
+ * Titres acceptés avant l'arrivée de « Suggéré par » : on retrouve la suggestion d'origine
+ * (même titre, même type) et on complète la fiche. Une fois par ouverture, côté admin.
+ */
+let suggBackfilled = false;
+async function backfillSuggestions() {
+  if (suggBackfilled || !isAdmin() || !S.titlesReady || !S.requests.length || !S.members.length) return;
+  suggBackfilled = true;
+  const norm = x => genreKey(x || '');
+  const b = F.writeBatch(F.db);
+  let n = 0;
+  for (const r of S.requests.filter(x => x.type === 'suggestion' && x.status === 'accepted' && x.item)) {
+    const t = (r.titleId && S.titles.find(x => x.id === r.titleId)) || S.titles.find(x => x.kind === r.item.kind && norm(x.title) === norm(r.item.title));
+    if (!t || t.suggestedBy) continue;
+    b.update(F.doc(F.db, 'titles', t.id), { suggestedBy: suggester(r) });
+    if (!r.titleId) b.update(F.doc(F.db, 'requests', r.id), { titleId: t.id });
+    n++;
+  }
+  if (n) { try { await sent(b.commit()); } catch (e) { suggBackfilled = false; } }
+}
+
 function describeChanges(name, changes, before) {
   const parts = [];
   const lbl = { season: 'saison', episode: 'ép.', chapter: 'chap.', total: 'total', genre: 'genre', fam: 'couleur', startedAt: 'début', finishedAt: 'fin' };
@@ -2068,16 +2225,10 @@ const ACT = {
     if (!t.startedAt) { changes.startedAt = todayISO(); before.startedAt = null; }
     try {
       if (isAdmin()) {
-        const b = F.writeBatch(F.db);
-        b.update(F.doc(F.db, 'titles', t.id), { ...changes, updatedAt: F.serverTimestamp() });
-        historyEntry(b, describeChanges(t.title, changes, before) + ' (tirage au sort)');
-        await sent(b.commit());
+        await applyAdmin(t, changes, before);
         toast(t.kind === 'film' ? `${t.title} passe en Vu. Bon film !` : `${t.title} passe en En cours. Bon visionnage !`);
       } else {
-        await sent(F.addDoc(F.collection(F.db, 'requests'), {
-          type: 'edit', by: S.uid, byName: myName(), status: 'pending', createdAt: F.serverTimestamp(),
-          titleId: t.id, titleName: t.title, changes, before
-        }));
+        await proposeEdit(t, changes, before, false);
         toast(`Proposé à ${OWNER} : commencer ${t.title}.`);
       }
       S.ui.pick = null; S.ui.rolls = 0; render();
@@ -2088,21 +2239,17 @@ const ACT = {
     const t = S.titles.find(x => x.id === el.dataset.id);
     if (!t) return;
     const field = t.kind === 'manga' ? 'chapter' : 'episode';
-    const before = t[field] || 0, after = before + 1;
     try {
       if (isAdmin()) {
-        const b = F.writeBatch(F.db);
-        b.update(F.doc(F.db, 'titles', t.id), { [field]: after, updatedAt: F.serverTimestamp() });
-        historyEntry(b, `${t.title} : ${field === 'chapter' ? 'chap.' : 'ép.'} ${before} → ${after}`);
-        await sent(b.commit());
+        const after = (t[field] || 0) + 1;
+        await applyAdmin(t, { [field]: after }, { [field]: t[field] || 0 });
         const tot = totalOf(t);
         if (tot && after >= tot) toast(`Dernier ${field === 'chapter' ? 'chapitre' : 'épisode'} de ${t.title} ! Passe-le en « Terminé » dans sa fiche.`);
       } else {
-        await sent(F.addDoc(F.collection(F.db, 'requests'), {
-          type: 'edit', by: S.uid, byName: myName(), status: 'pending', createdAt: F.serverTimestamp(),
-          titleId: t.id, titleName: t.title, changes: { [field]: after }, before: { [field]: before }
-        }));
-        toast(`Proposé à ${OWNER} : ${t.title} ${field === 'chapter' ? 'chap.' : 'ép.'} ${after}`);
+        // L'éditeur complète sa proposition : 3 taps = « épisode +3 », une seule demande
+        const p = myProposal(t.id), from = p && p.changes && p.changes[field] != null ? p.changes[field] : (t[field] || 0);
+        await proposeEdit(t, { [field]: from + 1 }, {}, false);
+        toast(`Proposé à ${OWNER} : ${t.title} ${field === 'chapter' ? 'chap.' : 'ép.'} ${from + 1}`);
       }
     } catch (e) { toast(errText(e)); }
   },
@@ -2214,15 +2361,15 @@ const ACT = {
     d.status = s;
     if ((s === 'cours' || s === 'fini') && !d.startedAt) d.startedAt = todayISO();
     if (s === 'fini' && !d.finishedAt) d.finishedAt = todayISO();
-    render();
+    scheduleSave(); render();
   },
   step: el => {
     const f = el.dataset.field, d = S.draft, min = f === 'season' ? 1 : 0;
     d[f] = Math.max(min, (+d[f] || 0) + (+el.dataset.d));
     if (f === 'season' && +el.dataset.d > 0) d.episode = 0;
-    render();
+    scheduleSave(500); render();
   },
-  rate: el => { const v = +el.dataset.v; S.draft.rating = S.draft.rating === v ? null : v; render(); },
+  rate: el => { const v = +el.dataset.v; S.draft.rating = S.draft.rating === v ? null : v; scheduleSave(); render(); },
   dKind: el => {
     const k = el.dataset.kind, d = S.draft, t = S.titles.find(x => x.id === d.id);
     if (!t || d.kind === k) return;
@@ -2234,36 +2381,7 @@ const ACT = {
     if (k === 'film' && !FILM_STATUSES.includes(d.status)) d.status = 'voir';
     // Le total dépend du type : il sera repris avec la nouvelle affiche
     d.total = k === t.kind ? (t.total ?? null) : null;
-    render();
-  },
-  saveTitle: async el => {
-    const t = S.titles.find(x => x.id === el.dataset.id);
-    if (!t) return;
-    const { changes, before } = diffDraft(t);
-    if (!Object.keys(changes).length) return;
-    el.disabled = true;
-    try {
-      if (isAdmin()) {
-        const kindChanged = 'kind' in changes;
-        const b = F.writeBatch(F.db);
-        b.update(F.doc(F.db, 'titles', t.id), { ...withGenreText(changes), ...(kindChanged ? { total: changes.total ?? null } : {}), updatedAt: F.serverTimestamp() });
-        historyEntry(b, describeChanges(t.title, changes, before));
-        await sent(b.commit());
-        S.draft = null;
-        if (kindChanged) {
-          // Nouveau type : on propose tout de suite une affiche et des infos qui vont avec
-          S.fixAfter = t.id;
-          toast(`${t.title} est maintenant un ${KINDS[changes.kind].one.toLowerCase()}. Choisis la bonne affiche ci-dessous.`);
-        } else toast('Enregistré.');
-      } else {
-        await sent(F.addDoc(F.collection(F.db, 'requests'), {
-          type: 'edit', by: S.uid, byName: myName(), status: 'pending', createdAt: F.serverTimestamp(),
-          titleId: t.id, titleName: t.title, changes, before
-        }));
-        S.draft = null;
-        toast(`Modification envoyée à ${OWNER}.`);
-      }
-    } catch (e) { el.disabled = false; toast(errText(e)); }
+    scheduleSave(); render();
   },
   askConfirm: el => { S.ui.confirm = el.dataset.key; render(); },
   cancelConfirm: () => { S.ui.confirm = null; render(); },
@@ -2359,9 +2477,9 @@ const ACT = {
     if (!r) return;
     el.disabled = true;
     try {
-      const b = F.writeBatch(F.db);
-      b.set(F.doc(F.collection(F.db, 'titles')), titleFromItem(r.item, 'voir'));
-      b.update(F.doc(F.db, 'requests', r.id), { status: 'accepted', decidedAt: F.serverTimestamp() });
+      const b = F.writeBatch(F.db), ref = F.doc(F.collection(F.db, 'titles'));
+      b.set(ref, { ...titleFromItem(r.item, 'voir'), suggestedBy: suggester(r) });
+      b.update(F.doc(F.db, 'requests', r.id), { status: 'accepted', decidedAt: F.serverTimestamp(), titleId: ref.id });
       historyEntry(b, `Suggestion de ${displayName(r.by, r.byName)} acceptée : ${r.item.title} ajouté en À voir`);
       await sent(b.commit());
       toast(`${r.item.title} ajouté en À voir.`);
@@ -2433,9 +2551,10 @@ const ACT = {
     const ctx = el.dataset.ctx, ids = pickerIds(ctx);
     if (!ids.includes(el.dataset.id)) setPickerIds(ctx, [...ids, el.dataset.id]);
     S.gq[ctx] = '';
+    if (ctx === 'draft') scheduleSave();
     render();
   },
-  genreRemove: el => { const ctx = el.dataset.ctx; setPickerIds(ctx, pickerIds(ctx).filter(x => x !== el.dataset.id)); render(); },
+  genreRemove: el => { const ctx = el.dataset.ctx; setPickerIds(ctx, pickerIds(ctx).filter(x => x !== el.dataset.id)); if (ctx === 'draft') scheduleSave(); render(); },
   genreCreateFrom: async el => {
     const ctx = el.dataset.ctx, name = (S.gq[ctx] || '').trim().replace(/\s+/g, ' ').slice(0, 30), id = genreKey(name);
     if (!id) return;
@@ -2444,6 +2563,7 @@ const ACT = {
     S.genreDoc = { list };
     setPickerIds(ctx, [...pickerIds(ctx).filter(x => x !== id), id]);
     S.gq[ctx] = '';
+    if (ctx === 'draft') scheduleSave();
     render();
     try { await saveCatalog(list); toast(`Genre « ${name} » créé.`); } catch (e) { toast(errText(e)); }
   },
@@ -2691,9 +2811,14 @@ const INPUT = {
   siteName: el => { S.newSite.name = el.value; },
   siteUrl: el => { S.newSite.url = el.value; },
   siteNote: el => { S.newSite.note = el.value; },
-  draft: el => { S.draft[el.dataset.field] = el.value; if (el.dataset.field === 'fam') S.draft.famManual = true; if (el.tagName === 'SELECT') render(); else scheduleRender(); },
+  draft: el => {
+    S.draft[el.dataset.field] = el.value;
+    if (el.dataset.field === 'fam') S.draft.famManual = true;
+    scheduleSave(el.tagName === 'TEXTAREA' || el.type === 'text' ? 900 : 0);
+    if (el.tagName === 'SELECT') render(); else scheduleRender();
+  },
   genreQ: el => { S.gq[el.dataset.ctx] = el.value; scheduleRender(); },
-  draftNum: el => { S.draft[el.dataset.field] = el.value === '' ? null : Math.max(0, parseInt(el.value, 10) || 0); scheduleRender(); }
+  draftNum: el => { S.draft[el.dataset.field] = el.value === '' ? null : Math.max(0, parseInt(el.value, 10) || 0); scheduleSave(900); scheduleRender(); }
 };
 
 document.addEventListener('click', e => {
@@ -2735,7 +2860,12 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && S.ui.sheet) { S.ui.sheet = null; render(); }
 });
 
+// Quitter la fiche, passer à une autre app ou fermer : ce qui attend part tout de suite
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(); });
+window.addEventListener('pagehide', flushSave);
+
 window.addEventListener('hashchange', () => {
+  flushSave();
   S.ui.sheet = null;
   const r = route();
   if (r.name !== 'title') S.draft = null;
@@ -2745,6 +2875,21 @@ window.addEventListener('hashchange', () => {
 });
 
 render();
+
+/* ------------------------------------------------------------------ clavier du téléphone */
+
+// Quand on tape, la barre d'onglets se cache et l'en-tête ne reste plus collé en haut :
+// toute la hauteur au-dessus du clavier sert à voir ce que l'on écrit et les résultats.
+const touch = window.matchMedia && matchMedia('(pointer: coarse)').matches;
+const isTextField = el => el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'date'].includes(el.type)));
+if (touch) {
+  document.addEventListener('focusin', e => { if (isTextField(e.target)) document.body.classList.add('kb-open'); });
+  document.addEventListener('focusout', () => setTimeout(() => { if (!isTextField(document.activeElement)) document.body.classList.remove('kb-open'); }, 50));
+}
+// Touche « Rechercher » d'un champ de recherche hors formulaire : on ferme le clavier
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.matches && e.target.matches('input[type=search]') && !e.target.closest('form')) e.target.blur();
+});
 
 /* ------------------------------------------------------------------ connexion réseau */
 
