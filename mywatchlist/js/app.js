@@ -663,11 +663,10 @@ function noticesBanner() {
 function favRow() {
   const favs = S.titles.filter(t => t.fav && t.kind === S.ui.section).sort((a, b) => (b.rating || 0) - (a.rating || 0));
   if (!favs.length) return '';
-  return `
-    <section class="favs" aria-label="Coups de cœur">
-      <span class="mono muted small">${own('TES COUPS DE CŒUR', `LES COUPS DE CŒUR DE ${OWNER.toUpperCase()}`)}</span>
-      <div class="fav-row">${favs.map(t => `<a class="fav" href="#/titre/${encodeURIComponent(t.id)}">${poster(t, 'poster-sm')}<span class="small"><b>${esc(t.title)}</b>${t.rating ? ' · ' + t.rating + '/10' : ''}</span></a>`).join('')}</div>
-    </section>`;
+  // Repliable comme « Récemment » : replié par défaut, l'appareil se souvient du choix
+  return fold('favs', own('Tes coups de cœur', `Les coups de cœur de ${OWNER}`),
+    `<div class="fav-row">${favs.map(t => `<a class="fav" href="#/titre/${encodeURIComponent(t.id)}">${poster(t, 'poster-sm')}<span class="small"><b>${esc(t.title)}</b>${t.rating ? ' · ' + t.rating + '/10' : ''}</span></a>`).join('')}</div>`,
+    { count: favs.length, cls: 'favs' });
 }
 
 function activityBox() {
