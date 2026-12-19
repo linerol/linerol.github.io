@@ -21,6 +21,7 @@ const S = {
   flash: {}, lastUpdated: {},  // cartes qui viennent de changer
   update: false,               // nouvelle version du site prête
   online: navigator.onLine !== false,
+  vtId: null,                  // titre dont l'affiche fait la transition carte ↔ fiche
   histLimit: 150,              // nombre d'entrées d'historique chargées
   trash: [],                   // titres supprimés (admin), gardés 30 jours
   genreDoc: null,              // catalogue des genres (settings/genres)
@@ -267,7 +268,7 @@ function render() {
   Idiomorph.morph($app, view(), {
     morphStyle: 'innerHTML', ignoreActiveValue: true,
     // L'indicateur « tirer pour rafraîchir » est piloté par le doigt : on ne le touche pas
-    callbacks: { beforeNodeMorphed: node => !(node.classList && node.classList.contains('ptr')) }
+    callbacks: { beforeNodeMorphed: node => !(node.classList && (node.classList.contains('ptr') || node.classList.contains('swiping'))) }
   });
 }
 document.addEventListener('compositionstart', () => { composing = true; });
@@ -449,11 +450,31 @@ function shell(r, main) {
 
 /* ------------------------------------------------------------------ liste */
 
+const matchesQuery = (t, q) => !q || (t.title || '').toLowerCase().includes(q) || (t.altTitle || '').toLowerCase().includes(q);
+
+/** Pendant une recherche : les titres trouvés dans les autres sections (animes, mangas, séries, films). */
+function otherSections() {
+  const q = S.ui.q.trim().toLowerCase();
+  if (q.length < 2) return '';
+  const hits = S.titles.filter(t => t.kind !== S.ui.section && matchesQuery(t, q))
+    .sort((a, b) => (a.title || '').localeCompare(b.title || '', 'fr'));
+  if (!hits.length) return '';
+  return `
+    <section class="others" aria-label="Dans les autres sections">
+      <span class="mono muted small">AUSSI DANS LES AUTRES SECTIONS · ${hits.length}</span>
+      <ul class="others-list">${hits.slice(0, 12).map(t => `
+        <li><a href="#/titre/${encodeURIComponent(t.id)}">
+          <span class="others-poster">${poster(t, 'poster-sm')}</span>
+          <span class="others-text"><b>${esc(t.title)}</b><span class="muted small">${pic(KINDS[t.kind].pic)} ${esc(KINDS[t.kind].one)} · ${esc(statusLabel(t.status, t.kind))}</span></span>
+        </a></li>`).join('')}</ul>
+    </section>`;
+}
+
 function filtered() {
   const U = S.ui, q = U.q.trim().toLowerCase();
   const inSec = S.titles.filter(t => t.kind === U.section);
   const byFam = t => (!U.fam || t.fam === U.fam) && (!U.genres.length || U.genres.every(id => genreIdsOf(t).includes(id)));
-  const byQ = t => !q || (t.title || '').toLowerCase().includes(q) || (t.altTitle || '').toLowerCase().includes(q);
+  const byQ = t => matchesQuery(t, q);
   const base = inSec.filter(t => byFam(t) && byQ(t));
   const list = base.filter(t => U.status === 'all' || t.status === U.status);
   const order = Object.fromEntries(STATUS_ORDER.map((s, i) => [s, i]));
@@ -560,10 +581,18 @@ function viewList() {
     <span>${plural(list.length, 'titre affiché', 'titres affichés')}${U.fam ? ' · ' + esc(FAMILIES[U.fam].name) : ''}${U.genres.length ? ' · ' + esc(genreNamesText(U.genres)) : ''}</span>
     ${hasFilter ? `<button class="link" data-act="resetFilters">Tout réafficher</button>` : ''}
   </div>
+  ${swipeTip(list)}
   ${list.length ? `<div class="grid">${cards}</div>` : `
     <div class="empty"><img src="img/logo-grave.png" alt="" width="72" height="72"><p>${list.length || base.length || hasFilter ? 'Aucun titre ne correspond.' : `Aucun titre dans ${KINDS[U.section].label.toLowerCase()} pour l’instant.`}</p>${hasFilter ? `<button class="btn btn-ghost" data-act="resetFilters">Effacer les filtres</button>` : ''}</div>`}
+  ${otherSections()}
   ${S.ui.sheet === 'filters' ? filtersSheet(inSec) : ''}
   ${statusLegend()}`;
+}
+
+function swipeTip(list) {
+  const can = isEditor() && list.some(t => t.status === 'cours' && t.kind !== 'film');
+  if (!can || !(window.matchMedia && matchMedia('(pointer: coarse)').matches) || lsGet('mw:swipe-tip', false)) return '';
+  return `<p class="tip small"><span>Astuce : glisse une carte « En cours » vers la gauche pour ${isAdmin() ? 'ajouter un épisode' : `proposer un épisode de plus à ${OWNER}`}.</span><button class="link" data-act="hideSwipeTip">OK</button></p>`;
 }
 
 function statusLegend() {
@@ -648,12 +677,17 @@ function noticesBanner() {
   if (isAdmin()) return '';
   const dec = myDecisions(), fol = followChanges();
   if (!dec.length && !fol.length) return '';
-  const name = r => r.type === 'edit' ? `ta modification de ${r.titleName}` : `ta suggestion ${r.item?.title || ''}`;
+  const name = r => r.type === 'edit' ? `ta proposition sur ${r.titleName}` : `ta suggestion ${r.item?.title || ''}`;
+  const detail = r => (r.type === 'edit' && r.changes ? ' (' + describeChanges('', r.changes, r.before || {}).replace(/^ : /, '') + ')' : '');
   return `
     <section class="notices" aria-label="Nouveautés">
       <b class="h3">Du nouveau depuis ta dernière visite</b>
       <ul class="plain">
-        ${dec.map(r => `<li>${r.status === 'accepted' ? '✓' : '✗'} ${OWNER} a ${r.status === 'accepted' ? 'accepté' : 'refusé'} ${esc(name(r))}${r.status === 'accepted' && r.type === 'suggestion' ? ' : elle est dans sa liste « À voir »' : ''}.</li>`).join('')}
+        ${dec.map(r => {
+          const link = r.titleId && S.titles.some(t => t.id === r.titleId) ? `#/titre/${encodeURIComponent(r.titleId)}` : '';
+          const text = `${OWNER} a ${r.status === 'accepted' ? 'accepté' : 'refusé'} ${name(r)}${detail(r)}${r.status === 'accepted' && r.type === 'suggestion' ? ' : elle est dans sa liste « À voir »' : ''}.`;
+          return `<li class="decision ${r.status}">${r.status === 'accepted' ? '✓' : '✗'} ${link ? `<a href="${link}">${esc(text)}</a>` : esc(text)}</li>`;
+        }).join('')}
         ${fol.map(x => `<li>◎ <a href="#/titre/${encodeURIComponent(x.t.id)}"><b>${esc(x.t.title)}</b></a> : ${esc(x.text)}</li>`).join('')}
       </ul>
       <button class="btn btn-ghost" data-act="ackNotices">C’est noté</button>
@@ -712,6 +746,12 @@ function viewHelp() {
   <section class="page narrow">
     <div class="page-head"><span class="kanji-red" aria-hidden="true">案内</span><h1 class="display-sm">Comment ça marche</h1></div>
     <p class="lead">Ce site est la watchlist personnelle de ${OWNER} : ses animes, mangas, séries et films. Il y invite quelques personnes, chacune avec un rôle et un pseudo.</p>
+    <h2 class="h3">Petits gestes utiles</h2>
+    <ul class="ticks">
+      <li>La recherche de la liste trouve aussi les titres des autres sections (un manga cherché depuis Animes, par exemple).</li>
+      ${isEditor() ? `<li>Sur téléphone, glisse une carte « En cours » vers la gauche pour ${isAdmin() ? 'ajouter un épisode' : `proposer un épisode de plus à ${OWNER}`}. Le bouton +1 fait la même chose.</li>` : ''}
+      ${isEditor() ? `<li>Sur une fiche, tout s’enregistre tout seul : ${isAdmin() ? 'pas de bouton à toucher, tu peux quitter la page quand tu veux.' : `tes changements forment une seule proposition, que ${OWNER} valide.`}</li>` : ''}
+    </ul>
     <div class="panel"><b>Ton rôle : ${R.label}.</b> ${R.can.length ? 'Tu peux ' + esc(R.can.map(x => x.charAt(0).toLowerCase() + x.slice(1)).join(', ')) + '.' : ''}</div>
     <div class="table-wrap"><table class="table table-fit">
       <thead><tr><th>CE QU’ON PEUT FAIRE</th><th class="center">LECT.</th><th class="center">ÉDIT.</th><th class="center">${OWNER.toUpperCase()}</th></tr></thead>
@@ -844,7 +884,8 @@ function card(t) {
   }
   const flash = S.flash[t.id] && Date.now() - S.flash[t.id] < 1600;
   return `
-    <article class="card ${flash ? 'flash' : ''}">
+    <article class="card ${flash ? 'flash' : ''} ${canPlus ? 'swipeable' : ''}" ${canPlus ? `data-swipe="${esc(t.id)}"` : ''} ${S.vtId === t.id ? 'data-vt' : ''}>
+      ${canPlus ? `<span class="swipe-act" aria-hidden="true">${isAdmin() ? '+1' : 'Proposer +1'}</span>` : ''}
       <a class="card-link" href="#/titre/${encodeURIComponent(t.id)}" aria-label="${esc(t.title)}, ${statusLabel(t.status, t.kind)}">${poster(t)}</a>
       <div class="card-meta">
         <span class="card-title">${t.fav ? '<span class="fav-star" title="Coup de cœur">★</span> ' : ''}${esc(t.title)}</span>
@@ -2214,6 +2255,7 @@ const ACT = {
     if (pool.length > 1 && p.id === S.ui.pick) p = pool.find(x => x.id !== S.ui.pick);
     S.ui.pick = p.id; S.ui.rolls++; render();
   },
+  hideSwipeTip: () => { lsSet('mw:swipe-tip', true); render(); },
   clearPick: () => { S.ui.pick = null; S.ui.rolls = 0; render(); },
   startPick: async el => {
     const t = S.titles.find(x => x.id === el.dataset.id);
@@ -2237,6 +2279,8 @@ const ACT = {
   plus: async el => {
     const t = S.titles.find(x => x.id === el.dataset.id);
     if (!t) return;
+    const cardEl = el.closest ? el.closest('.card') : document.querySelector(`.card[data-swipe="${CSS.escape(t.id)}"]`);
+    setTimeout(() => replay(cardEl && cardEl.querySelector('.prog-row .mono'), 'bump'), 30);
     const field = t.kind === 'manga' ? 'chapter' : 'episode';
     try {
       if (isAdmin()) {
@@ -2361,6 +2405,7 @@ const ACT = {
     if ((s === 'cours' || s === 'fini') && !d.startedAt) d.startedAt = todayISO();
     if (s === 'fini' && !d.finishedAt) d.finishedAt = todayISO();
     scheduleSave(); render();
+    replay(document.querySelector('.fiche-cover .stamp'), 'pop');
   },
   step: el => {
     const f = el.dataset.field, d = S.draft, min = f === 'season' ? 1 : 0;
@@ -2863,15 +2908,42 @@ document.addEventListener('keydown', e => {
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(); });
 window.addEventListener('pagehide', flushSave);
 
+/** Rejoue une animation CSS sur un élément (classe retirée puis remise). */
+function replay(el, cls) {
+  if (!el) return;
+  el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls);
+  el.addEventListener('animationend', () => el.classList.remove(cls), { once: true });
+}
+
+const reduceMotion = () => window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// Toucher une carte : son affiche devient la couverture de la fiche
+document.addEventListener('click', e => {
+  const link = e.target.closest('.card-link, .fav, .others-list a');
+  const id = link && decodeURIComponent((link.getAttribute('href') || '').split('/titre/')[1] || '');
+  if (!id) return;
+  // Un seul élément peut porter le nom de la transition à la fois
+  document.querySelectorAll('.card[data-vt]').forEach(c => c.removeAttribute('data-vt'));
+  S.vtId = id;
+  const p = link.querySelector('.poster'); if (p) p.style.viewTransitionName = 'mw-poster';
+}, true);
+
 window.addEventListener('hashchange', () => {
   flushSave();
+  const go = () => afterRoute();
+  // Transition courte entre deux écrans ; rien si l'appareil demande moins d'animations
+  if (document.startViewTransition && !reduceMotion() && S.phase === 'app') document.startViewTransition(go);
+  else go();
+});
+
+function afterRoute() {
   S.ui.sheet = null;
   const r = route();
   if (r.name !== 'title') S.draft = null;
   if (r.section && r.section !== S.ui.section) { S.ui.genres = []; S.ui.fam = null; }
   render();
   window.scrollTo(0, 0);
-});
+}
 
 render();
 
@@ -2885,6 +2957,51 @@ if (touch) {
   document.addEventListener('focusin', e => { if (isTextField(e.target)) document.body.classList.add('kb-open'); });
   document.addEventListener('focusout', () => setTimeout(() => { if (!isTextField(document.activeElement)) document.body.classList.remove('kb-open'); }, 50));
 }
+/*
+ * Glisser une carte « En cours » vers la gauche : +1 (ou proposition de +1 pour un éditeur).
+ * Raccourci en plus du bouton +1, qui reste là. Le geste ne démarre que s'il est nettement
+ * horizontal, pour ne jamais gêner le défilement de la liste.
+ */
+const SWIPE_AT = 72;
+let swipe = null, swipedAt = 0;
+if (touch) {
+  document.addEventListener('touchstart', e => {
+    const c = e.target.closest('.card.swipeable');
+    swipe = c && e.touches.length === 1 && !e.target.closest('button') ? { c, x: e.touches[0].clientX, y: e.touches[0].clientY, dx: 0, lock: null } : null;
+  }, { passive: true });
+  document.addEventListener('touchmove', e => {
+    if (!swipe) return;
+    const dx = e.touches[0].clientX - swipe.x, dy = e.touches[0].clientY - swipe.y;
+    if (!swipe.lock) {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      swipe.lock = dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.4 ? 'x' : 'y';
+      if (swipe.lock === 'x') swipe.c.classList.add('swiping');
+    }
+    if (swipe.lock !== 'x') return;
+    if (e.cancelable) e.preventDefault();
+    swipe.dx = Math.max(-120, Math.min(0, dx));
+    swipe.c.style.setProperty('--sx', swipe.dx + 'px');
+    swipe.c.classList.toggle('armed', swipe.dx <= -SWIPE_AT);
+  }, { passive: false });
+  const end = () => {
+    if (!swipe) return;
+    const { c, dx, lock } = swipe;
+    swipe = null;
+    if (lock !== 'x') return;
+    swipedAt = Date.now();
+    c.classList.remove('swiping', 'armed');
+    c.style.removeProperty('--sx');
+    if (dx <= -SWIPE_AT) {
+      lsSet('mw:swipe-tip', true);
+      ACT.plus({ dataset: { id: c.dataset.swipe }, closest: () => c });
+    }
+  };
+  document.addEventListener('touchend', end);
+  document.addEventListener('touchcancel', end);
+  // Un glissement ne doit pas ouvrir la fiche en relâchant le doigt
+  document.addEventListener('click', e => { if (Date.now() - swipedAt < 400 && e.target.closest('.card')) { e.preventDefault(); e.stopPropagation(); } }, true);
+}
+
 // Touche « Rechercher » d'un champ de recherche hors formulaire : on ferme le clavier
 document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.matches && e.target.matches('input[type=search]') && !e.target.closest('form')) e.target.blur();

@@ -671,3 +671,81 @@ input[readonly], textarea[readonly] { background: transparent; border-style: das
 .sugg-by .pic { width: 20px; height: 20px; margin-top: 1px; color: var(--danger); }
 .sugg-by div { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .sugg-by q { color: var(--muted); font-style: italic; }
+
+/* ======================================================= 8. Mouvement
+   Principes (Apple HIG, « Motion ») : un mouvement a un but, il est bref, il suit le geste,
+   il ne retarde jamais l'action, il reste rare sur les gestes fréquents, et il disparaît
+   quand l'appareil demande moins d'animations. */
+:root {
+  --ease-out: cubic-bezier(.2, .8, .2, 1);          /* arrivée douce */
+  --ease-spring: cubic-bezier(.3, 1.35, .5, 1);     /* léger rebond, façon ressort */
+}
+
+/* Réponse au toucher : l'élément s'enfonce un instant */
+.btn, .seg, .st-btn, .note-btn, .plus, .round, .vote, .fam-chip, .gadd, .tab { transition: transform .12s var(--ease-out), background-color .15s, color .15s; }
+.btn:active:not(:disabled), .seg:active, .st-btn:active:not(:disabled), .note-btn:active:not(:disabled),
+.plus:active, .round:active:not(:disabled), .vote:active, .fam-chip:active, .gadd:active { transform: scale(.95); }
+.card-link:active { transform: scale(.98); }
+
+/* Changer d'écran : fondu rapide ; l'affiche touchée devient la couverture de la fiche */
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .18s; animation-timing-function: var(--ease-out); }
+::view-transition-group(mw-poster) { animation-duration: .34s; animation-timing-function: var(--ease-out); }
+.fiche-cover .poster, .card[data-vt] .card-link .poster { view-transition-name: mw-poster; }
+
+/* Menu et filtres : la feuille monte du bas, le fond s'assombrit */
+@keyframes mw-sheet-up { from { transform: translateY(100%); } to { transform: none; } }
+@keyframes mw-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes mw-pop-in { from { opacity: 0; transform: translateY(6px) scale(.97); } to { opacity: 1; transform: none; } }
+.sheet { animation: mw-sheet-up .3s var(--ease-out); }
+.sheet-bg { animation: mw-fade-in .2s ease-out; }
+@media (min-width: 721px) { .sheet { animation: mw-pop-in .2s var(--ease-out); } }
+
+/* Messages : ils apparaissent depuis le bas */
+.toast, .update-bar, .offline-bar { animation: mw-toast-in .26s var(--ease-spring); }
+@keyframes mw-toast-in { from { opacity: 0; transform: translate(-50%, 12px); } to { opacity: 1; transform: translate(-50%, 0); } }
+
+/* Encart qui s'ouvre, enregistrement confirmé, astuce */
+.fold[open] > .fold-body { animation: mw-pop-in .22s var(--ease-out); }
+.save-line.save-saved { animation: mw-pop-in .25s var(--ease-out); }
+
+/* Le tampon se pose quand le statut change */
+/* « scale » s'ajoute à la rotation propre à chaque tampon */
+@keyframes mw-stamp { 0% { scale: 1.7; opacity: 0; } 60% { scale: .9; opacity: 1; } 100% { scale: 1; } }
+.stamp.pop { animation: mw-stamp .38s var(--ease-out); }
+
+/* +1 : le compteur rebondit */
+@keyframes mw-bump { 0% { scale: 1; } 40% { scale: 1.25; color: var(--danger); } 100% { scale: 1; } }
+.prog-row .mono { display: inline-block; }
+.prog-row .mono.bump { animation: mw-bump .36s var(--ease-spring); }
+
+/* Glisser une carte : le contenu suit le doigt, l'action apparaît derrière */
+.card.swipeable { position: relative; touch-action: pan-y; }
+.card.swipeable > .card-link, .card.swipeable > .card-meta { transform: translateX(var(--sx, 0)); transition: transform .32s var(--ease-spring); }
+.card.swiping > .card-link, .card.swiping > .card-meta { transition: none; }
+.swipe-act {
+  position: absolute; top: 0; right: 0; width: 96px; aspect-ratio: 2 / 3; max-height: 70%; border-radius: 6px;
+  display: flex; align-items: center; justify-content: center; padding: 6px; text-align: center;
+  background: var(--track); color: var(--muted); font-weight: 700; font-size: 15px; line-height: 1.2;
+  opacity: 0; transition: opacity .15s, background-color .15s, color .15s;
+}
+.card.swiping .swipe-act { opacity: 1; }
+.card.armed .swipe-act { background: var(--shu); color: var(--shu-ink); }
+.tip { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 6px 6px 14px; border-radius: var(--radius); background: var(--paper); border: 1.5px dashed var(--line); animation: mw-pop-in .25s var(--ease-out); }
+
+/* Recherche : résultats des autres sections */
+.others { display: flex; flex-direction: column; gap: 8px; }
+.others-list { list-style: none; margin: 0; padding: 0; border-top: 2px solid var(--ink); }
+.others-list a { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 8px 0; border-bottom: 1px solid var(--line); text-decoration: none; }
+.others-poster { width: 40px; flex: none; }
+.others-poster .poster { padding: 0; box-shadow: 2px 2px 0 var(--shadow); }
+.others-poster .poster-title, .others-poster .stamp { display: none; }
+.others-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.others-text b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.decision a { text-decoration: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet, .sheet-bg, .toast, .update-bar, .offline-bar, .fold[open] > .fold-body, .save-line.save-saved, .stamp.pop, .prog-row .mono.bump, .tip { animation: none; }
+  .btn, .seg, .st-btn, .note-btn, .plus, .round, .vote, .fam-chip, .gadd, .tab, .card.swipeable > .card-link, .card.swipeable > .card-meta { transition: none; }
+  .btn:active, .seg:active, .st-btn:active, .note-btn:active, .plus:active, .round:active, .vote:active, .fam-chip:active, .gadd:active, .card-link:active { transform: none; }
+}
+.tip .link { min-width: var(--tap); justify-content: center; padding: 0 12px; flex: none; }

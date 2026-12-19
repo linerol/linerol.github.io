@@ -44,6 +44,9 @@ Le site est réservé à quelques invités. Chacun a un rôle et un pseudo, peut
 
 ### La fiche d'un titre
 - **Enregistrement automatique :** il n'y a pas de bouton Enregistrer. Un tap s'enregistre tout de suite, un texte une seconde après la dernière lettre, et tout part sans attendre quand on quitte la fiche ou l'app. Pour Linerol, une séance de modifications sur un titre tient sur une seule ligne d'historique (« Blue Lock : ép. 3 → 8, noté 9/10 »). Pour un éditeur, ses changements forment une seule proposition par titre, complétée au fil de l'eau, que Linerol valide en une fois.
+- **Glisser pour +1 :** sur téléphone, glisser une carte « En cours » vers la gauche ajoute un épisode (ou le propose, pour un éditeur). Le geste ne démarre que s'il est nettement horizontal, et le bouton +1 reste là. Une astuce l'explique une fois.
+- **Recherche dans toutes les sections :** la recherche de la liste montre aussi les titres trouvés dans les autres sections.
+- **Réponses aux éditeurs :** quand Linerol accepte ou refuse une proposition, l'éditeur voit « Linerol a accepté ta proposition sur Blue Lock (ép. 3 → 5) », avec un lien vers la fiche.
 - **Suggéré par :** un titre ajouté depuis la suggestion d'un membre affiche « Suggéré par Sam », avec son mot s'il en a laissé un.
 - **Progression :** statut, saison, épisode ou chapitre, avec des boutons + et −. La fiche indique aussi le reste à voir : « Reste 20 épisodes · ≈ 8 h ».
 - **Avis :** une note sur 10, un avis écrit, les dates de début et de fin.
@@ -289,6 +292,7 @@ Ces règles sont vérifiées par un audit automatique de tous les écrans à 320
 - **Barre d'onglets du téléphone :** toujours sombre, avec cinq entrées (Animes, Mangas, Séries, Films, puis À valider ou Suggérer selon le rôle).
 - **Mouvements réduits :** les animations s'arrêtent si l'appareil le demande.
 
+- **Mouvement :** inspiré du guide d'Apple (Human Interface Guidelines, « Motion ») : chaque animation a un but, reste brève (0,12 à 0,38 s), suit le geste et ne bloque jamais l'action. Les boutons s'enfoncent au toucher, l'affiche d'une carte devient la couverture de la fiche (View Transitions), les feuilles montent du bas, le tampon se pose quand le statut change, le compteur rebondit après un +1. Tout s'arrête si l'appareil demande moins d'animations.
 ---
 
 ## Limites connues
