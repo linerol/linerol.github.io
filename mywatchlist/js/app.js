@@ -268,7 +268,11 @@ function render() {
   Idiomorph.morph($app, view(), {
     morphStyle: 'innerHTML', ignoreActiveValue: true,
     // L'indicateur « tirer pour rafraîchir » est piloté par le doigt : on ne le touche pas
-    callbacks: { beforeNodeMorphed: node => !(node.classList && (node.classList.contains('ptr') || node.classList.contains('swiping'))) }
+    callbacks: {
+      beforeNodeMorphed: node => !(node.classList && (node.classList.contains('ptr') || node.classList.contains('swiping'))),
+      // Un champ qui n'est pas relié à l'état (pas de data-in : email, mot de passe…) garde ce qu'on y a tapé
+      beforeAttributeUpdated: (attr, el) => !(attr === 'value' && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && !el.dataset.in)
+    }
   });
 }
 document.addEventListener('compositionstart', () => { composing = true; });
@@ -2890,8 +2894,10 @@ document.addEventListener('submit', async e => {
   const fn = SUBMIT[form.dataset.submit];
   if (!fn) return;
   const isAuth = ['signin', 'signup', 'forgot', 'requestAccess'].includes(form.dataset.submit);
+  // Les valeurs sont lues avant tout nouvel affichage
+  const data = new FormData(form);
   if (isAuth) { S.login.busy = true; S.login.err = ''; S.login.msg = ''; render(); }
-  try { await fn(new FormData(form)); }
+  try { await fn(data); }
   catch (err) {
     if (isAuth) S.login.err = errText(err);
     else toast(errText(err));
